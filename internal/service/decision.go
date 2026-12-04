@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ func (s *decisionService) CreateDecision(
 ) (domain.Decision, error) {
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
-		return domain.Decision{}, errors.New("title is required")
+		return domain.Decision{}, domain.ErrTitleRequired
 	}
 
 	// Idempotency check: if an idempotency key was supplied, check if already created
@@ -41,6 +42,11 @@ func (s *decisionService) CreateDecision(
 		existing, err := s.repo.GetByIdempotencyKey(ctx, userID, *idempotencyKey)
 		if err == nil {
 			return existing, nil
+		}
+		// Only "not found" means create it; on a DB error, creating could
+		// duplicate a decision that already exists.
+		if !errors.Is(err, domain.ErrDecisionNotFound) {
+			return domain.Decision{}, fmt.Errorf("idempotency lookup: %w", err)
 		}
 	}
 
@@ -103,7 +109,7 @@ func (s *decisionService) UpdateDecision(
 ) (domain.Decision, error) {
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
-		return domain.Decision{}, errors.New("title is required")
+		return domain.Decision{}, domain.ErrTitleRequired
 	}
 
 	d := domain.Decision{
@@ -125,7 +131,7 @@ func (s *decisionService) DeleteDecision(ctx context.Context, id, userID uuid.UU
 func (s *decisionService) AddOption(ctx context.Context, decisionID, userID uuid.UUID, title string, pros, cons *string) (domain.Option, error) {
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
-		return domain.Option{}, errors.New("option title is required")
+		return domain.Option{}, domain.ErrOptionTitleRequired
 	}
 
 	// Verify parent decision belongs to user
@@ -174,7 +180,7 @@ func (s *decisionService) CreateEvaluation(
 ) (domain.Evaluation, error) {
 	cleanNotes := strings.TrimSpace(hindsightNotes)
 	if cleanNotes == "" {
-		return domain.Evaluation{}, errors.New("hindsight notes are required")
+		return domain.Evaluation{}, domain.ErrHindsightRequired
 	}
 
 	decision, err := s.repo.GetByID(ctx, decisionID, userID)
@@ -213,7 +219,7 @@ func (s *decisionService) DetachTag(ctx context.Context, decisionID, tagID, user
 func (s *decisionService) SyncDecision(ctx context.Context, id, userID uuid.UUID, data domain.SyncDecisionData) (domain.Decision, error) {
 	cleanTitle := strings.TrimSpace(data.Title)
 	if cleanTitle == "" {
-		return domain.Decision{}, errors.New("title is required")
+		return domain.Decision{}, domain.ErrTitleRequired
 	}
 	data.Title = cleanTitle
 

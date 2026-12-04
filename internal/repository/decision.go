@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -24,6 +25,16 @@ func NewDecisionRepository(db *pgxpool.Pool) domain.DecisionRepository {
 		db: db,
 		q:  database.New(db),
 	}
+}
+
+// mapOptionErr turns a unique violation on options (UNIQUE(decision_id, title))
+// into a domain error, so the client gets a 409 instead of a 500 it retries.
+func mapOptionErr(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return domain.ErrDuplicateOptionTitle
+	}
+	return err
 }
 
 func (r *decisionRepository) Create(ctx context.Context, d domain.Decision, initialOptions []domain.Option, initialTagIDs []uuid.UUID) (domain.Decision, error) {
@@ -89,7 +100,7 @@ func (r *decisionRepository) Create(ctx context.Context, d domain.Decision, init
 			Cons:       consText,
 		})
 		if err != nil {
-			return domain.Decision{}, err
+			return domain.Decision{}, mapOptionErr(err)
 		}
 
 		var pStr, cStr *string
@@ -347,7 +358,7 @@ func (r *decisionRepository) CreateOption(ctx context.Context, opt domain.Option
 		return q.TouchDecision(ctx, database.TouchDecisionParams{ID: opt.DecisionID, UserID: userID})
 	})
 	if err != nil {
-		return domain.Option{}, err
+		return domain.Option{}, mapOptionErr(err)
 	}
 
 	var pStr, cStr *string
@@ -398,7 +409,7 @@ func (r *decisionRepository) GetOptionByID(ctx context.Context, optionID, decisi
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Option{}, errors.New("option not found")
+			return domain.Option{}, domain.ErrOptionNotFound
 		}
 		return domain.Option{}, err
 	}
@@ -427,7 +438,10 @@ func (r *decisionRepository) UpsertOutcome(ctx context.Context, outcome domain.D
 	}
 
 	if _, err := r.GetOptionByID(ctx, outcome.ChosenOptionID, outcome.DecisionID); err != nil {
-		return domain.DecisionOutcome{}, errors.New("chosen option does not belong to this decision")
+		if errors.Is(err, domain.ErrOptionNotFound) {
+			return domain.DecisionOutcome{}, domain.ErrInvalidChosenOption
+		}
+		return domain.DecisionOutcome{}, err
 	}
 
 	var note pgtype.Text
@@ -518,7 +532,7 @@ func (r *decisionRepository) AddTag(ctx context.Context, decisionID, tagID, user
 	// Verify tag belongs to user
 	if _, err := r.q.GetTagByID(ctx, database.GetTagByIDParams{ID: tagID, UserID: userID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errors.New("tag not found")
+			return domain.ErrTagNotFound
 		}
 		return err
 	}
@@ -692,7 +706,7 @@ func (r *decisionRepository) SyncDecision(ctx context.Context, id, userID uuid.U
 				Cons:       consText,
 			})
 			if err != nil {
-				return domain.Decision{}, err
+				return domain.Decision{}, mapOptionErr(err)
 			}
 			savedID = createdOpt.ID
 		}
