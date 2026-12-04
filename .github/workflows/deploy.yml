@@ -22,6 +22,13 @@ jobs:
             git checkout prod-main
             git reset --hard origin/prod-main
             
+            # compose runs `migrate` first (app depends_on it), and the app
+            # also migrates on boot, so no separate migrate step is needed.
             docker compose up -d --build app
-            
-            docker compose up migrate
+
+            # Fail the job if the new container doesn't come up healthy.
+            for i in $(seq 1 30); do
+              curl -fsS localhost:8080/health && exit 0
+              sleep 2
+            done
+            echo "health check failed" && docker compose logs --tail=50 app && exit 1

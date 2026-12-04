@@ -50,7 +50,7 @@ func (r *tagRepository) GetByID(ctx context.Context, id, userID uuid.UUID) (doma
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Tag{}, errors.New("tag not found")
+			return domain.Tag{}, domain.ErrTagNotFound
 		}
 		return domain.Tag{}, err
 	}
@@ -70,7 +70,7 @@ func (r *tagRepository) GetByName(ctx context.Context, userID uuid.UUID, name st
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Tag{}, errors.New("tag not found")
+			return domain.Tag{}, domain.ErrTagNotFound
 		}
 		return domain.Tag{}, err
 	}

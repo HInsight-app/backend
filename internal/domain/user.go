@@ -2,9 +2,23 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
+)
+
+var (
+	// ErrUserNotFound is returned by the repository when no user/credential/session
+	// row matches. Any other repository error means the database itself failed.
+	ErrUserNotFound       = errors.New("user not found")
+	ErrSessionNotFound    = errors.New("session not found or expired")
+	ErrEmailTaken         = errors.New("email already used")
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrInvalidSession     = errors.New("invalid or expired session")
+	// ErrPasswordTooLong: bcrypt only accepts 72 bytes. The request validator
+	// counts characters, so multibyte passwords can still reach this.
+	ErrPasswordTooLong = errors.New("password must be at most 72 bytes")
 )
 
 type User struct {
@@ -31,7 +45,9 @@ type Session struct {
 }
 
 type UserRepository interface {
-	CreateUserWithPassword(ctx context.Context, email, displayName, passwordHash string) (User, error)
+	// CreateUserWithPassword creates the user, its credential and its first
+	// session in one transaction; session.UserID is filled in by the repository.
+	CreateUserWithPassword(ctx context.Context, email, displayName, passwordHash string, session Session) (User, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetPasswordHash(ctx context.Context, userID uuid.UUID) (string, error)
 	CreateSession(ctx context.Context, session Session) error

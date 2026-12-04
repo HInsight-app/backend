@@ -14,6 +14,12 @@ var (
 	ErrAlreadyDeleted               = errors.New("decision already deleted")
 	ErrEvaluationRequiresCommitment = errors.New("cannot evaluate an uncommitted decision")
 	ErrInvalidChosenOption          = errors.New("chosen option is not one of this decision's options")
+	ErrTitleRequired                = errors.New("title is required")
+	ErrOptionTitleRequired          = errors.New("option title is required")
+	ErrHindsightRequired            = errors.New("hindsight notes are required")
+	ErrOptionNotFound               = errors.New("option not found")
+	ErrTagNotFound                  = errors.New("tag not found")
+	ErrDuplicateOptionTitle         = errors.New("an option with this title already exists")
 )
 
 // ErrConflict is returned when an update/delete is attempted against an older version (LWW).

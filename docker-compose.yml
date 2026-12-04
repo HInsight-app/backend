@@ -7,7 +7,9 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: ${DB_NAME}
     ports:
-      - "${DB_PORT}:5432"
+      # Localhost only: the app reaches Postgres at db:5432 on the compose
+      # network; this binding is just for local tools (psql, DBeaver, sqlc).
+      - "127.0.0.1:${DB_PORT}:5432"
     volumes:
       - hinsight_db_data:/var/lib/postgresql/data
       # - ./sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql
@@ -37,7 +39,8 @@ services:
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
       DB_NAME: ${DB_NAME}
-      DB_HOST: ${DB_HOST}
+      # Always the compose service: Postgres is only published on 127.0.0.1.
+      DB_HOST: db
       DB_PORT: 5432
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       GEMINI_MODEL: ${GEMINI_MODEL:-}

@@ -74,7 +74,7 @@ func (ctrl *DecisionController) Create(c echo.Context) error {
 
 	created, err := ctrl.service.CreateDecision(c.Request().Context(), userID, req.Title, req.Context, req.ConfidenceBefore, reviewDate, initialOptions, req.TagIDs, req.CreatedAt, idempKey)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusCreated, toDecisionResponse(created))
@@ -97,7 +97,7 @@ func (ctrl *DecisionController) List(c echo.Context) error {
 
 	decisions, err := ctrl.service.ListDecisions(c.Request().Context(), userID, updatedSince)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to fetch decisions"})
+		return decisionError(c, err)
 	}
 
 	res := make([]response.DecisionResponse, len(decisions))
@@ -121,10 +121,7 @@ func (ctrl *DecisionController) GetByID(c echo.Context) error {
 
 	d, err := ctrl.service.GetDecision(c.Request().Context(), id, userID)
 	if err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, toDecisionResponse(d))
@@ -156,17 +153,7 @@ func (ctrl *DecisionController) Update(c echo.Context) error {
 
 	updated, err := ctrl.service.UpdateDecision(c.Request().Context(), userID, id, req.Title, req.Context, req.ConfidenceBefore, reviewDate, req.LocalUpdatedAt)
 	if err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		var conflictErr *domain.ErrConflict
-		if errors.As(err, &conflictErr) {
-			return c.JSON(http.StatusConflict, response.ConflictResponse{
-				Error:    "Conflict: server has newer version",
-				Decision: toDecisionResponse(conflictErr.ServerDecision),
-			})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, toDecisionResponse(updated))
@@ -187,17 +174,7 @@ func (ctrl *DecisionController) Delete(c echo.Context) error {
 	_ = c.Bind(&req) // Optional payload with local_updated_at
 
 	if err := ctrl.service.DeleteDecision(c.Request().Context(), id, userID, req.LocalUpdatedAt); err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		var conflictErr *domain.ErrConflict
-		if errors.As(err, &conflictErr) {
-			return c.JSON(http.StatusConflict, response.ConflictResponse{
-				Error:    "Conflict: server has newer version",
-				Decision: toDecisionResponse(conflictErr.ServerDecision),
-			})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "Decision deleted successfully"})
@@ -262,20 +239,7 @@ func (ctrl *DecisionController) Sync(c echo.Context) error {
 
 	synced, err := ctrl.service.SyncDecision(c.Request().Context(), id, userID, data)
 	if err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		if errors.Is(err, domain.ErrInvalidChosenOption) {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-		}
-		var conflictErr *domain.ErrConflict
-		if errors.As(err, &conflictErr) {
-			return c.JSON(http.StatusConflict, response.ConflictResponse{
-				Error:    "Conflict: server has newer version",
-				Decision: toDecisionResponse(conflictErr.ServerDecision),
-			})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, toDecisionResponse(synced))
@@ -302,10 +266,7 @@ func (ctrl *DecisionController) AddOption(c echo.Context) error {
 
 	opt, err := ctrl.service.AddOption(c.Request().Context(), decisionID, userID, req.Title, req.Pros, req.Cons)
 	if err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusCreated, toOptionResponse(opt))
@@ -328,13 +289,7 @@ func (ctrl *DecisionController) DeleteOption(c echo.Context) error {
 	}
 
 	if err := ctrl.service.DeleteOption(c.Request().Context(), optionID, decisionID, userID); err != nil {
-		if errors.Is(err, domain.ErrCannotDeleteChosenOption) {
-			return c.JSON(http.StatusConflict, map[string]string{"error": "Cannot delete chosen option"})
-		}
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "Option deleted successfully"})
@@ -361,10 +316,7 @@ func (ctrl *DecisionController) Commit(c echo.Context) error {
 
 	outcome, err := ctrl.service.CommitDecision(c.Request().Context(), decisionID, userID, req.ChosenOptionID, req.CommitmentNote, req.DecidedAt)
 	if err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, toOutcomeResponse(&outcome))
@@ -391,13 +343,7 @@ func (ctrl *DecisionController) CreateEvaluation(c echo.Context) error {
 
 	eval, err := ctrl.service.CreateEvaluation(c.Request().Context(), decisionID, userID, req.SatisfactionAfter, req.ConfidenceAfter, req.HindsightNotes, req.CreatedAt)
 	if err != nil {
-		if errors.Is(err, domain.ErrEvaluationRequiresCommitment) {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-		}
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusCreated, toEvaluationResponse(&eval))
@@ -423,13 +369,7 @@ func (ctrl *DecisionController) AttachTag(c echo.Context) error {
 	}
 
 	if err := ctrl.service.AttachTag(c.Request().Context(), decisionID, req.TagID, userID); err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		if err.Error() == "tag not found" {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Tag not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "Tag attached successfully"})
@@ -452,10 +392,7 @@ func (ctrl *DecisionController) DetachTag(c echo.Context) error {
 	}
 
 	if err := ctrl.service.DetachTag(c.Request().Context(), decisionID, tagID, userID); err != nil {
-		if errors.Is(err, domain.ErrDecisionNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "Decision not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return decisionError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "Tag detached successfully"})
@@ -561,4 +498,34 @@ func toEvaluationResponse(e *domain.Evaluation) *response.EvaluationResponse {
 		HindsightNotes:    e.HindsightNotes,
 		CreatedAt:         e.CreatedAt,
 	}
+}
+
+// decisionError maps known domain errors to their HTTP status. Anything else is
+// an internal failure: it is logged and the client gets a generic 500.
+func decisionError(c echo.Context, err error) error {
+	var conflictErr *domain.ErrConflict
+	switch {
+	case errors.As(err, &conflictErr):
+		return c.JSON(http.StatusConflict, response.ConflictResponse{
+			Error:    "Conflict: server has newer version",
+			Decision: toDecisionResponse(conflictErr.ServerDecision),
+		})
+	case errors.Is(err, domain.ErrDecisionNotFound):
+		return errorResponse(c, http.StatusNotFound, "Decision not found")
+	case errors.Is(err, domain.ErrTagNotFound):
+		return errorResponse(c, http.StatusNotFound, "Tag not found")
+	case errors.Is(err, domain.ErrOptionNotFound):
+		return errorResponse(c, http.StatusNotFound, "Option not found")
+	case errors.Is(err, domain.ErrCannotDeleteChosenOption):
+		return errorResponse(c, http.StatusConflict, "Cannot delete chosen option")
+	case errors.Is(err, domain.ErrDuplicateOptionTitle):
+		return errorResponse(c, http.StatusConflict, "An option with this title already exists")
+	case errors.Is(err, domain.ErrTitleRequired),
+		errors.Is(err, domain.ErrOptionTitleRequired),
+		errors.Is(err, domain.ErrHindsightRequired),
+		errors.Is(err, domain.ErrInvalidChosenOption),
+		errors.Is(err, domain.ErrEvaluationRequiresCommitment):
+		return errorResponse(c, http.StatusBadRequest, err.Error())
+	}
+	return internalError(c, err)
 }

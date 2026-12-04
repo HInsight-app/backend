@@ -1,9 +1,13 @@
 package middleware
 
 import (
+	"context"
+	"errors"
+	"log"
 	"net/http"
 	"strings"
 
+	"backend/internal/domain"
 	"backend/internal/service"
 
 	"github.com/labstack/echo/v4"
@@ -27,7 +31,15 @@ func AuthMiddleware(authService service.AuthService) echo.MiddlewareFunc {
 			// 3. Validate — hashing is handled inside ValidateSession, not here
 			session, err := authService.ValidateSession(c.Request().Context(), parts[1])
 			if err != nil {
-				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid or expired session"})
+				if errors.Is(err, domain.ErrInvalidSession) {
+					return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid or expired session"})
+				}
+				// DB failure: don't log the client out, tell it to retry.
+				// A cancelled request is the client leaving, not an outage.
+				if !errors.Is(err, context.Canceled) {
+					log.Printf("auth middleware: %v", err)
+				}
+				return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "service unavailable"})
 			}
 
 			// 4. Inject user_id into context for downstream controllers
