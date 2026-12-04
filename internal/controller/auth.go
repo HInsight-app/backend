@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
+	"backend/internal/domain"
 	request "backend/internal/dto/request"
 	"backend/internal/service"
 
@@ -52,8 +54,13 @@ func (ctrl *AuthController) Register(c echo.Context) error {
 	// 4. Execute Service
 	res, err := ctrl.service.Register(tracerCtx, req, userAgent, ipAddress, req.Remember)
 	if err != nil {
-		// In a production app, you would check errors.Is() here to return 409 Conflict if email exists
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		if errors.Is(err, domain.ErrEmailTaken) {
+			return errorResponse(c, http.StatusConflict, "email already used")
+		}
+		if errors.Is(err, domain.ErrPasswordTooLong) {
+			return errorResponse(c, http.StatusBadRequest, err.Error())
+		}
+		return unavailableError(c, err)
 	}
 
 	// 5. Return Response
@@ -86,8 +93,12 @@ func (ctrl *AuthController) Login(c echo.Context) error {
 	// 5. Execute Service
 	res, err := ctrl.service.Login(tracerCtx, req, userAgent, ipAddress, req.Remember)
 	if err != nil {
-		// Always return 401 Unauthorized for login failures, never 500 or 404
-		return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		// 401 only for wrong email/password; DB failures are 503 so the
+		// client doesn't treat an outage as bad credentials.
+		if errors.Is(err, domain.ErrInvalidCredentials) {
+			return errorResponse(c, http.StatusUnauthorized, "invalid credentials")
+		}
+		return unavailableError(c, err)
 	}
 
 	// 6. Return Response

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -26,7 +27,7 @@ func NewUserRepository(db *pgxpool.Pool) domain.UserRepository {
 	}
 }
 
-func (r *userRepository) CreateUserWithPassword(ctx context.Context, email, displayName, passwordHash string) (domain.User, error) {
+func (r *userRepository) CreateUserWithPassword(ctx context.Context, email, displayName, passwordHash string, session domain.Session) (domain.User, error) {
 	var domainUser domain.User
 
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
@@ -42,6 +43,10 @@ func (r *userRepository) CreateUserWithPassword(ctx context.Context, email, disp
 		DisplayName: displayName,
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return domainUser, domain.ErrEmailTaken
+		}
 		return domainUser, err
 	}
 
@@ -50,6 +55,13 @@ func (r *userRepository) CreateUserWithPassword(ctx context.Context, email, disp
 		PasswordHash: passwordHash,
 	})
 	if err != nil {
+		return domainUser, err
+	}
+
+	// First session in the same transaction: a retry after any failure here
+	// finds no user, instead of a 409 for an account the client never got.
+	session.UserID = dbUser.ID
+	if err := qtx.CreateSession(ctx, sessionParams(session)); err != nil {
 		return domainUser, err
 	}
 
@@ -69,7 +81,7 @@ func (r *userRepository) GetUserByEmail(ctx context.Context, email string) (doma
 	dbUser, err := r.q.GetUserByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.User{}, errors.New("user not found")
+			return domain.User{}, domain.ErrUserNotFound
 		}
 		return domain.User{}, err
 	}
@@ -86,7 +98,7 @@ func (r *userRepository) GetPasswordHash(ctx context.Context, userID uuid.UUID) 
 	hash, err := r.q.GetPasswordHash(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", errors.New("credentials not found")
+			return "", domain.ErrUserNotFound
 		}
 		return "", err
 	}
@@ -102,20 +114,24 @@ func (r *userRepository) CreateSession(ctx context.Context, session domain.Sessi
 	if err != nil {
 		log.Printf("failed to cleanup sessions: %v", err)
 	}
-	return r.q.CreateSession(ctx, database.CreateSessionParams{
+	return r.q.CreateSession(ctx, sessionParams(session))
+}
+
+func sessionParams(session domain.Session) database.CreateSessionParams {
+	return database.CreateSessionParams{
 		UserID:    session.UserID,
 		Token:     session.Token,
 		UserAgent: pgtype.Text{String: session.UserAgent, Valid: session.UserAgent != ""},
 		IpAddress: pgtype.Text{String: session.IPAddress, Valid: session.IPAddress != ""},
 		ExpiresAt: pgtype.Timestamptz{Time: session.ExpiresAt, Valid: true},
-	})
+	}
 }
 
 func (r *userRepository) GetSessionByToken(ctx context.Context, tokenHash string) (domain.Session, error) {
 	row, err := r.q.GetSessionByToken(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Session{}, errors.New("session not found or expired")
+			return domain.Session{}, domain.ErrSessionNotFound
 		}
 		return domain.Session{}, err
 	}

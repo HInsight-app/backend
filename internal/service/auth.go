@@ -41,22 +41,22 @@ func (s *authService) Register(ctx context.Context, req request.RegisterRequest,
 	// 1. Hash the password before opening any DB connection
 	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			return response.AuthResponse{}, domain.ErrPasswordTooLong
+		}
 		return response.AuthResponse{}, errors.New("failed to process password")
 	}
 
-	// 2. Create the user via repository
-	user, err := s.repo.CreateUserWithPassword(ctx, req.Email, req.DisplayName, string(hashedBytes))
-	if err != nil {
-		// FIX: wrap the real error so callers can inspect it (e.g. check for
-		// pq error 23505 unique violation and return 409 instead of 500),
-		// while still surfacing a generic message up the call chain.
-		return response.AuthResponse{}, fmt.Errorf("failed to create user: %w", err)
-	}
-
-	// 3. Generate session token and persist
-	rawToken, err := s.createSession(ctx, user.ID, userAgent, ipAddress, remember)
+	// 2. Create the user and its first session in one transaction, so a
+	// failure never leaves an account the client was told wasn't created.
+	rawToken, session, err := newSession(uuid.Nil, userAgent, ipAddress, remember)
 	if err != nil {
 		return response.AuthResponse{}, err
+	}
+	user, err := s.repo.CreateUserWithPassword(ctx, req.Email, req.DisplayName, string(hashedBytes), session)
+	if err != nil {
+		// Wrapped so the controller can match domain.ErrEmailTaken (409).
+		return response.AuthResponse{}, fmt.Errorf("failed to create user: %w", err)
 	}
 
 	return response.AuthResponse{
@@ -70,30 +70,44 @@ func (s *authService) Register(ctx context.Context, req request.RegisterRequest,
 }
 
 func (s *authService) Login(ctx context.Context, req request.LoginRequest, userAgent, ipAddress string, remember bool) (response.AuthResponse, error) {
-	// 1. Fetch user — keep error generic to avoid exposing whether the email exists
+	// 1. Fetch user — keep error generic to avoid exposing whether the email exists.
+	// Only a missing row means bad credentials; any other error is a DB failure
+	// and must not be reported as 401 (the client would log the user out).
 	user, err := s.repo.GetUserByEmail(ctx, req.Email)
 	if err != nil {
+		if !errors.Is(err, domain.ErrUserNotFound) {
+			return response.AuthResponse{}, fmt.Errorf("get user: %w", err)
+		}
 		// run a dummy bcrypt comparison so the response time is identical
 		// whether the email exists or not, preventing timing-based enumeration.
 		bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(req.Password))
-		return response.AuthResponse{}, errors.New("invalid credentials")
+		return response.AuthResponse{}, domain.ErrInvalidCredentials
 	}
 
 	// 2. Fetch stored password hash
 	hash, err := s.repo.GetPasswordHash(ctx, user.ID)
 	if err != nil {
-		return response.AuthResponse{}, errors.New("invalid credentials")
+		if errors.Is(err, domain.ErrUserNotFound) {
+			// No local credential: same dummy comparison as above, so timing
+			// doesn't reveal that the account exists.
+			bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(req.Password))
+			return response.AuthResponse{}, domain.ErrInvalidCredentials
+		}
+		return response.AuthResponse{}, fmt.Errorf("get password hash: %w", err)
 	}
 
 	// 3. Compare — bcrypt handles timing safety internally
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
-		return response.AuthResponse{}, errors.New("invalid credentials")
+		return response.AuthResponse{}, domain.ErrInvalidCredentials
 	}
 
 	// 4. Generate session token and persist
-	rawToken, err := s.createSession(ctx, user.ID, userAgent, ipAddress, remember)
+	rawToken, session, err := newSession(user.ID, userAgent, ipAddress, remember)
 	if err != nil {
 		return response.AuthResponse{}, err
+	}
+	if err := s.repo.CreateSession(ctx, session); err != nil {
+		return response.AuthResponse{}, fmt.Errorf("failed to create session: %w", err)
 	}
 
 	return response.AuthResponse{
@@ -112,7 +126,10 @@ func (s *authService) Login(ctx context.Context, req request.LoginRequest, userA
 func (s *authService) ValidateSession(ctx context.Context, rawToken string) (domain.Session, error) {
 	session, err := s.repo.GetSessionByToken(ctx, hashToken(rawToken))
 	if err != nil {
-		return domain.Session{}, errors.New("invalid or expired session")
+		if errors.Is(err, domain.ErrSessionNotFound) {
+			return domain.Session{}, domain.ErrInvalidSession
+		}
+		return domain.Session{}, fmt.Errorf("get session: %w", err)
 	}
 	return session, nil
 }
@@ -121,13 +138,13 @@ func (s *authService) Logout(ctx context.Context, rawToken string) error {
 	return s.repo.RevokeSession(ctx, hashToken(rawToken))
 }
 
-// createSession generates a secure token, persists its hash, and returns the
-// raw token to send to the client. Extracted to avoid duplication between
+// newSession generates a secure token and the session to persist (holding only
+// its hash). It returns the raw token to send to the client. Shared by
 // Register and Login.
-func (s *authService) createSession(ctx context.Context, userID uuid.UUID, userAgent, ipAddress string, remember bool) (string, error) {
+func newSession(userID uuid.UUID, userAgent, ipAddress string, remember bool) (string, domain.Session, error) {
 	rawToken, err := generateSecureToken()
 	if err != nil {
-		return "", err
+		return "", domain.Session{}, err
 	}
 
 	duration := 24 * time.Hour
@@ -141,12 +158,7 @@ func (s *authService) createSession(ctx context.Context, userID uuid.UUID, userA
 		IPAddress: ipAddress,
 		ExpiresAt: time.Now().UTC().Add(duration),
 	}
-
-	if err := s.repo.CreateSession(ctx, session); err != nil {
-		return "", fmt.Errorf("failed to create session: %w", err)
-	}
-
-	return rawToken, nil
+	return rawToken, session, nil
 }
 
 // --- Private Security Helpers ---
